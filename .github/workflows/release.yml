@@ -1,0 +1,52 @@
+name: Publicar binários do Sentinela
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sentinela-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Compilar painel e agentes
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            mkdir -p "dist/$arch/agents"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/$arch/sentinela" ./cmd/server
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/$arch/agents/sentinela-agent-linux-$arch" ./cmd/agent
+            tar -C "dist/$arch" -czf "dist/sentinela-linux-$arch.tar.gz" sentinela agents
+          done
+          cd dist
+          sha256sum sentinela-linux-amd64.tar.gz sentinela-linux-arm64.tar.gz > SHA256SUMS
+      - name: Definir versão
+        if: github.event_name == 'push'
+        id: meta
+        run: echo "tag=build-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+      - name: Publicar release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            dist/sentinela-linux-amd64.tar.gz \
+            dist/sentinela-linux-arm64.tar.gz \
+            dist/SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "Sentinela $RELEASE_TAG" \
+            --notes "Build automático do commit $GITHUB_SHA."
