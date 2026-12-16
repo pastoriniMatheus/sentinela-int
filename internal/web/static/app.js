@@ -531,7 +531,7 @@ function hardenSection(s, wrap, msgBox) {
 
   const genBtn = h('button', { class: 'btn small', onclick: () => run(genBtn, 'Gerando e testando…', async () => {
     const r = await api('POST', '/api/servers/' + s.id + '/genkey');
-    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').';
+    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').' + (r.warning ? ' ' + r.warning : ' A chave única do painel saiu deste servidor.');
   }) }, s.key_fp ? 'Gerar nova chave' : 'Gerar chave e validar');
 
   const ipBtn = h('button', { class: 'btn small', onclick: () => run(ipBtn, 'Liberando…', async () => {
@@ -777,7 +777,14 @@ const icon2 = kind => { const el = icon('copy'); el.firstChild.setAttribute('d',
 
 // ---------- terminal (htop, shell, logs) ----------
 
-function terminalModal(s, mode, arg) {
+async function terminalModal(s, mode, arg) {
+  try { await api('POST', '/api/elevate', {}); }
+  catch (e) {
+    if (!e.data || !e.data.need_password) { toast(e.message, true); return; }
+    const pw = await askPassword('Confirme a senha do painel', 'O terminal dá acesso ao servidor. A confirmação vale por 5 minutos.');
+    if (!pw) return;
+    try { await api('POST', '/api/elevate', { password: pw }); } catch (err) { toast(err.message, true); return; }
+  }
   const titles = { htop: 'htop', shell: 'Terminal', 'docker-stats': 'docker stats', 'docker-logs': 'Logs de ' + arg, 'docker-exec': 'Terminal em ' + arg, 'kube-logs': 'Logs de ' + arg, 'kube-exec': 'Terminal em ' + arg };
   const box = h('div', { id: 'termbox' });
   let ws, term, ro;
