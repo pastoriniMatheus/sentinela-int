@@ -529,9 +529,18 @@ function hardenSection(s, wrap, msgBox) {
   const done = t => h('span', { class: 'ok' }, '✓ ', t);
   const todo = t => h('span', { class: 'muted' }, t);
 
+  const revokeKey = h('input', { type: 'checkbox' });
   const genBtn = h('button', { class: 'btn small', onclick: () => run(genBtn, 'Gerando e testando…', async () => {
-    const r = await api('POST', '/api/servers/' + s.id + '/genkey');
-    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').';
+    const url = '/api/servers/' + s.id + '/genkey';
+    const body = { revoke_panel_key: revokeKey.checked };
+    let r;
+    try { r = await api('POST', url, body); }
+    catch (e) {
+      if (!(e.data && e.data.need_confirm_shared) || !confirm(e.message + '\n\nRevogar mesmo assim?')) throw e;
+      r = await api('POST', url, { ...body, confirm_shared: true });
+    }
+    return 'Chave criada, gravada no servidor e testada. O painel agora entra com ela (' + r.key_fp + ').' +
+      (r.warning ? ' ' + r.warning : r.panel_key === 'removed' ? ' A chave geral do painel foi revogada neste servidor.' : ' A chave geral do painel não foi alterada.');
   }) }, s.key_fp ? 'Gerar nova chave' : 'Gerar chave e validar');
 
   const ipBtn = h('button', { class: 'btn small', onclick: () => run(ipBtn, 'Liberando…', async () => {
@@ -624,7 +633,7 @@ function hardenSection(s, wrap, msgBox) {
       s.keys_only_at ? h('tr', null, h('th', null, 'Só chave aplicado'), h('td', null, s.keys_only_all ? 'todos os usuários · ' : 'root · ', timeEl(s.keys_only_at))) : null)),
     step(1, 'Chave exclusiva', s.key_fp ? done('ativa') : todo('pendente'),
       'Cria uma chave ed25519 só para este servidor, grava no ~/.ssh/authorized_keys do usuário e testa o login com ela. Só troca o acesso salvo se o teste passar.',
-      genBtn),
+      h('label', { class: 'check', style: 'margin:0' }, revokeKey, h('span', null, 'Também revogar a chave geral do painel neste servidor')), genBtn),
     step(2, 'Liberar o IP do painel', s.panel_ip ? done(ip(s.panel_ip)) : todo('pendente'),
       'Descobre o IP com que o painel chega neste servidor e o libera no firewall (ufw/firewalld, só na porta do SSH) e no fail2ban (nunca banir). Só acrescenta regras; não remove nenhuma.',
       ipBtn, s.panel_ip && !s.restricted_at ? revokeBtn : null),
@@ -777,7 +786,17 @@ const icon2 = kind => { const el = icon('copy'); el.firstChild.setAttribute('d',
 
 // ---------- terminal (htop, shell, logs) ----------
 
-function terminalModal(s, mode, arg) {
+async function terminalModal(s, mode, arg) {
+  // só shell e exec pedem a senha; htop, stats e logs são de leitura (o servidor é quem decide)
+  if (['shell', 'docker-exec', 'kube-exec'].includes(mode)) {
+    try { await api('POST', '/api/elevate', {}); }
+    catch (e) {
+      if (!e.data || !e.data.need_password) { toast(e.message, true); return; }
+      const pw = await askPassword('Confirme a senha do painel', 'O terminal dá acesso ao servidor. A confirmação vale por 5 minutos.');
+      if (!pw) return;
+      try { await api('POST', '/api/elevate', { password: pw }); } catch (err) { toast(err.message, true); return; }
+    }
+  }
   const titles = { htop: 'htop', shell: 'Terminal', 'docker-stats': 'docker stats', 'docker-logs': 'Logs de ' + arg, 'docker-exec': 'Terminal em ' + arg, 'kube-logs': 'Logs de ' + arg, 'kube-exec': 'Terminal em ' + arg };
   const box = h('div', { id: 'termbox' });
   let ws, term, ro;

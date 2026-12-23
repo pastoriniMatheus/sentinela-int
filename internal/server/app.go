@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log"
 	"net/http"
@@ -155,6 +156,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/notify", a.authed(a.hNotifySave))
 	mux.HandleFunc("POST /api/notify/test", a.authed(a.hNotifyTest))
 	mux.HandleFunc("POST /api/agent/report", a.hReport)
+	mux.HandleFunc("POST /api/elevate", a.authed(a.hElevate))
 	mux.HandleFunc("GET /ws/terminal", a.hTerminal)
 
 	static, _ := fs.Sub(web.Files, "static")
@@ -338,6 +340,15 @@ func (a *App) confirmOrElevated(w http.ResponseWriter, r *http.Request, pw strin
 		return false
 	}
 	return true
+}
+
+// hElevate confirma a senha antes de ações que não passam por um POST próprio (o terminal).
+func (a *App) hElevate(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Password string }
+	if !readJSON(w, r, &in, 1<<12) || !a.confirmOrElevated(w, r, in.Password) {
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 func (a *App) checkAdminPassword(pw string) bool {
@@ -729,6 +740,13 @@ func (a *App) connectAndSetup(s *Server, p connParams, in serverInput) (warnings
 }
 
 func (a *App) hCreate(w http.ResponseWriter, r *http.Request) {
+	// O painel guarda acesso root: nenhum servidor entra antes do 2FA.
+	var totp bool
+	a.store.View(func(d *Data) { totp = d.Admin != nil && d.Admin.TOTPEnabled })
+	if !totp {
+		writeErr(w, 422, "Ligue o 2FA (Configurações) antes de cadastrar servidores.")
+		return
+	}
 	var in serverInput
 	if !readJSON(w, r, &in, 1<<20) {
 		return
@@ -930,6 +948,10 @@ func (a *App) hAgentInstall(w http.ResponseWriter, r *http.Request) {
 	s, ok := a.getServer(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "Servidor não encontrado.")
+		return
+	}
+	if err := a.checkAgentURL(); err != nil { // nem conecta
+		writeErr(w, 422, err.Error())
 		return
 	}
 	p, err := a.params(&s)
@@ -1239,8 +1261,9 @@ func (a *App) publicPeers() []string {
 	return uniq(out)
 }
 
-// MasterKeyFromEnv lê a chave mestra da variável de ambiente ou, na falta dela,
-// de um arquivo na pasta de dados (criado no primeiro uso).
+// MasterKeyFromEnv lê a chave mestra da variável de ambiente ou, na falta dela, de um
+// arquivo que já exista na pasta de dados. Nunca cria o arquivo: chave e credenciais
+// cifradas no mesmo volume vazariam juntas num backup.
 func MasterKeyFromEnv(dataDir string) ([]byte, error) {
 	if v := strings.TrimSpace(os.Getenv("SENTINELA_MASTER_KEY")); v != "" {
 		key, err := base64.StdEncoding.DecodeString(v)
@@ -1249,24 +1272,19 @@ func MasterKeyFromEnv(dataDir string) ([]byte, error) {
 		}
 		return key, nil
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "master.key"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errors.New("defina SENTINELA_MASTER_KEY (gere com: openssl rand -base64 32) e guarde uma cópia fora do servidor")
+	}
+	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dataDir, "master.key")
-	if raw, err := os.ReadFile(path); err == nil {
-		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
-		if err != nil || len(key) != 32 {
-			return nil, errInvalidKey
-		}
-		return key, nil
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != 32 {
+		return nil, errInvalidKey
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	log.Printf("AVISO: SENTINELA_MASTER_KEY não definida; chave criada em %s. "+
-		"Para produção, defina a variável e guarde a chave fora da pasta de dados.", path)
-	return key, os.WriteFile(path, []byte(base64.StdEncoding.EncodeToString(key)+"\n"), 0o600)
+	log.Print("AVISO: usando a chave mestra guardada na pasta de dados; mova para SENTINELA_MASTER_KEY.")
+	return key, nil
 }
 
 // versionedIndex acrescenta ?v=<hash> aos .js e .css locais do index.html.

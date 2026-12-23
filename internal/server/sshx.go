@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"sentinela/internal/report"
 )
 
 type connParams struct {
@@ -117,11 +119,14 @@ func (a *App) dial(p connParams) (*ssh.Client, ssh.PublicKey, error) {
 	return ssh.NewClient(c, chans, reqs), seen, nil
 }
 
+// errAuthRefused: o servidor respondeu e recusou o login (diferente de falha de rede).
+var errAuthRefused = errors.New("O servidor recusou o usuário, a senha ou a chave.")
+
 func friendlyErr(err error, addr string) error {
 	m := err.Error()
 	switch {
 	case strings.Contains(m, "unable to authenticate"):
-		return errors.New("O servidor recusou o usuário, a senha ou a chave.")
+		return errAuthRefused
 	case strings.Contains(m, "i/o timeout"), strings.Contains(m, "deadline exceeded"):
 		return fmt.Errorf("Sem resposta de %s (tempo esgotado). Confira IP, porta e firewall.", addr)
 	case strings.Contains(m, "connection refused"):
@@ -315,10 +320,22 @@ func runAsRootT(c *ssh.Client, pr probe, sudoPassword, script string, agentBin [
 	return out, nil
 }
 
+// checkAgentURL diz se o agente aceitaria o endereço que o painel gravaria nele.
+func (a *App) checkAgentURL() error {
+	if a.cfg.PublicURL == "" {
+		return errors.New("defina SENTINELA_PUBLIC_URL (endereço pelo qual os servidores alcançam o painel) antes de instalar agentes")
+	}
+	if err := report.CheckPanelURL(a.cfg.PublicURL); err != nil {
+		return fmt.Errorf("o agente não foi instalado: SENTINELA_PUBLIC_URL precisa ser https:// (%w)", err)
+	}
+	return nil
+}
+
 // installAgent copia o binário pela conexão SSH e ativa o serviço. Devolve o token gerado.
 func (a *App) installAgent(c *ssh.Client, pr probe, sudoPassword string) (token string, err error) {
-	if a.cfg.PublicURL == "" {
-		return "", errors.New("defina SENTINELA_PUBLIC_URL (endereço pelo qual os servidores alcançam o painel) antes de instalar agentes")
+	// Antes de tocar no servidor: o agente recusa http:// e ficaria reiniciando em loop.
+	if err := a.checkAgentURL(); err != nil {
+		return "", err
 	}
 	if !pr.Systemd {
 		return "", errors.New("o agente precisa de systemd, que não foi encontrado neste servidor")

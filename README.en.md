@@ -41,10 +41,27 @@ docker compose logs sentinela | grep "código de configuração"
 ```
 
 Open `https://YOUR_DOMAIN`, enter the code shown in the logs, and create
-your password. Then enable two-factor authentication in **Settings**.
+your password. Then enable two-factor authentication in **Settings**: you
+cannot register the first server without it.
 
-Keep a copy of `SENTINELA_MASTER_KEY` somewhere outside the server.
-Without it, saved passwords and keys can no longer be decrypted.
+**2FA policy:** it is required only to **register** a server. You can turn
+it off later (the dashboard asks for your password): servers already
+registered keep working and can still be edited, but new registrations are
+blocked until you turn it on again.
+
+`SENTINELA_MASTER_KEY` is **required**: 32 bytes in base64
+(`openssl rand -base64 32`). The dashboard will not start without it, and
+it no longer creates a key on its own inside the data directory (the key
+and the encrypted credentials would end up in the same backup). Keep a
+copy somewhere outside the server. Without it, saved passwords and keys
+can no longer be decrypted.
+
+**Older installs with `master.key`:** if the variable is not set and
+`/data/master.key` already exists, the dashboard keeps using that file and
+logs a warning. To migrate, copy the file contents (already base64) into
+`SENTINELA_MASTER_KEY` in `.env`, start the dashboard, check that the
+credentials open, and only then delete the file. Do not generate a new
+key: it cannot open what is already stored.
 
 ### Installation with Docker Swarm and Traefik
 
@@ -122,8 +139,8 @@ To open the backup on a new server, `.env` must contain the **same**
 
 ## Usage
 
-**New server** — enter the IP, port, username, and password or private
-key. When saved, the dashboard:
+**New server** (requires 2FA to be on) — enter the IP, port, username, and
+password or private key. When saved, the dashboard:
 
 1.  connects and authenticates (if it fails, nothing is saved and the
     reason is shown);
@@ -203,6 +220,16 @@ credentials, and:
 
 Steps 3–5 require the dashboard password and are available only after
 step 1's key has been installed and a connection test has passed.
+
+**General dashboard key.** The dashboard's "own" key (registration option)
+is the same on every server. Step 1 does **not** remove it unless you check
+"also revoke the general dashboard key on this server". If another
+registration of the same account logs in with it, the dashboard warns you
+and asks for confirmation. After removing it from `~/.ssh/authorized_keys`,
+the dashboard checks the `AuthorizedKeysFile` files (via `sshd -T`) and tries
+to log in with it: it only reports "revoked" when everything confirms it;
+otherwise it reports "still authorized" or "not confirmed". It never edits
+other files.
 
 **Containers, Swarm, and Kubernetes** — available in the server side
 panel and under **Details → Containers**. To make changes, first enable
@@ -310,6 +337,12 @@ Internet connections are included in reports only when the other
 endpoint is a registered server (the dashboard sends the list of IPs to
 the agent); visitors to your websites are never shown.
 
+**HTTPS required**: the agent only sends to `https://` (the token would
+travel in clear text), except for `localhost`/loopback during development.
+With an `http://` `SENTINELA_PUBLIC_URL`, the dashboard refuses to install
+or reinstall the agent and says why. Before updating older agents that
+report over `http://`, move the dashboard to HTTPS and reinstall each one.
+
 **Install, reinstall, and remove**: the agent is installed during server
 registration (if selected), or later under **Details → Connection and
 credentials → Agent → Install agent / Reinstall**. Reinstalling also
@@ -349,6 +382,11 @@ Weights are defined in `internal/server/score.go`.
 -   First access requires a code printed in the logs, preventing someone
     else from configuring the dashboard before you.
 -   Each agent has its own token; the dashboard stores only its hash.
+-   The shell and the terminal inside a container or pod ask for the
+    dashboard password (valid for 5 minutes). htop, docker stats, and
+    logs open without it, but view-only: the dashboard discards keyboard
+    input except arrows, PgUp/PgDn, Home/End, `q`, and Ctrl+C. Logs may
+    contain application secrets.
 -   The terminal runs only fixed commands (shell, htop, docker
     logs/stats); container names are validated. The WebSocket accepts
     connections only from the same origin.
@@ -406,6 +444,12 @@ make run           # builds the dashboard and agents and starts http://localhost
 go test ./...      # tests run without a real server; scripts are tested against recorded outputs
 go vet ./...
 ```
+
+`make run` resolves the master key like this: `SENTINELA_MASTER_KEY` from
+the environment; otherwise the `master.key` already in the data
+directory; otherwise a development key generated once in
+`.dev-master.key` (ignored by git). Delete that file and the local data
+can no longer be opened. Outside `make run`, set the variable.
 
 The `Dockerfile` performs the same process in two stages and also
 verifies the CDN file hashes.

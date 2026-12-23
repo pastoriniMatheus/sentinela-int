@@ -116,7 +116,24 @@ func (a *App) hGenKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	c, p, _, err := a.open(&s)
+	// Corpo opcional: sem ele a chave geral do painel fica como está.
+	var in struct {
+		Revoke        bool `json:"revoke_panel_key"`
+		ConfirmShared bool `json:"confirm_shared"`
+	}
+	if r.ContentLength != 0 && !readJSON(w, r, &in, 1<<10) {
+		return
+	}
+	// Antes de tocar no servidor: outro cadastro da mesma conta pode depender da chave geral.
+	if in.Revoke && !in.ConfirmShared {
+		if names := a.panelKeySharers(s); len(names) > 0 {
+			writeJSON(w, 409, map[string]any{"need_confirm_shared": true, "shared": names,
+				"error": "Estes cadastros usam o mesmo usuário neste servidor e entram com a chave geral do painel: " +
+					strings.Join(names, ", ") + ". Revogar a chave corta o acesso deles."})
+			return
+		}
+	}
+	c, p, pr, err := a.open(&s)
 	if err != nil {
 		writeErr(w, 422, err.Error())
 		return
@@ -152,8 +169,33 @@ func (a *App) hGenKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c2.Close()
-	// Tira do authorized_keys as chaves antigas geradas pelo painel para este servidor.
-	sshRun(c2, `f=~/.ssh/authorized_keys; t=$(mktemp) && { grep -v -e ' `+tag+`$' "$f"; echo '`+line+`'; } > "$t" && cat "$t" > "$f"; rm -f "$t"`, nil, 15*time.Second)
+	// Tira do authorized_keys as chaves antigas deste servidor e, só se pedido, a chave
+	// geral do painel.
+	revoke := ""
+	if in.Revoke {
+		revoke = a.panelPub
+	}
+	out, err := sshRun(c2, ownKeyScript(line, tag, revoke), nil, 15*time.Second)
+	state, warning := panelKeyKept, ""
+	if err != nil || !strings.Contains(out, "SENTINELA_OK") {
+		warning = "Atenção: não foi possível limpar as chaves antigas do ~/.ssh/authorized_keys."
+	}
+	if in.Revoke {
+		var reason string
+		state, reason = a.checkPanelKeyRevoked(c2, kp, pr)
+		switch state {
+		case panelKeyStill:
+			warning = "Atenção: a chave geral do painel CONTINUA autorizada neste servidor (" + reason + ")."
+		case panelKeyUnconfirmed:
+			warning = "Atenção: remoção da chave geral do painel não confirmada (" + reason + ")."
+		}
+	}
+	summary := map[string]string{
+		panelKeyKept:        strings.TrimSpace("Chave geral do painel: não foi alterada. " + warning),
+		panelKeyRemoved:     "Chave geral do painel: revogada neste servidor.",
+		panelKeyStill:       warning,
+		panelKeyUnconfirmed: warning,
+	}[state]
 
 	now := time.Now().UTC()
 	fp := ssh.FingerprintSHA256(sshPub)
@@ -164,11 +206,22 @@ func (a *App) hGenKey(w http.ResponseWriter, r *http.Request) {
 			x.PassphraseEnc = ""
 			x.KeyPub, x.KeyFP, x.KeyCreatedAt = line, fp, &now
 			x.LastCheck = &Check{Time: now, OK: true, Info: "login com a chave gerada"}
-			d.addEvent(Event{ServerID: x.ID, Kind: "admin", IP: a.clientIP(r), Detail: "Chave SSH gerada e validada (" + fp + ")"})
+			d.addEvent(Event{ServerID: x.ID, Kind: "admin", IP: a.clientIP(r), Detail: "Chave SSH gerada e validada (" + fp + "). " + summary})
 		}
 	})
 	a.notify("ssh_change", "🔐 "+s.Name+": chave SSH nova gerada e validada")
-	writeJSON(w, 200, map[string]string{"key_fp": fp})
+	writeJSON(w, 200, map[string]string{"key_fp": fp, "panel_key": state, "warning": warning})
+}
+
+// ownKeyScript deixa no authorized_keys só a chave nova no lugar das antigas deste servidor.
+// Com revoke (a chave pública geral do painel) tira também ela, comparada pelo material, não
+// pelo comentário. Imprime SENTINELA_OK só se o arquivo foi regravado.
+func ownKeyScript(line, tag, revoke string) string {
+	drop := ""
+	if f := strings.Fields(revoke); len(f) >= 2 {
+		drop = ` | grep -vF -e '` + f[1] + `'` // base64: seguro dentro de aspas simples
+	}
+	return `f=~/.ssh/authorized_keys; [ -r "$f" ] && t=$(mktemp) && { grep -v -e ' ` + tag + `$' "$f"` + drop + `; echo '` + line + `'; } > "$t" && cat "$t" > "$f" && echo SENTINELA_OK; rm -f "$t"`
 }
 
 // authorizeKey acrescenta uma linha ao ~/.ssh/authorized_keys do usuário (idempotente).

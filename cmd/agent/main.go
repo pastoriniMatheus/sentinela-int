@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,12 +17,22 @@ import (
 	"time"
 
 	"sentinela/internal/agent"
+	"sentinela/internal/report"
 )
 
 type config struct {
 	URL      string `json:"url"`      // endereço do painel, ex.: https://painel.exemplo.com
 	Token    string `json:"token"`    // token exclusivo deste servidor
 	Interval int    `json:"interval"` // segundos entre envios
+}
+
+// checkRedirect vale para os redirecionamentos do envio: um deles para http:// levaria o
+// token junto. O limite de 10 é o padrão do Go, que um CheckRedirect próprio substitui.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("redirecionamentos demais (10)")
+	}
+	return report.CheckPanelURL(req.URL.String())
 }
 
 func main() {
@@ -50,12 +61,15 @@ func main() {
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg.URL == "" || cfg.Token == "" {
 		log.Fatalf("configuração inválida em %s (url e token são obrigatórios)", *cfgPath)
 	}
+	if err := report.CheckPanelURL(cfg.URL); err != nil {
+		log.Fatal(err)
+	}
 	if cfg.Interval < 15 {
 		cfg.Interval = 60
 	}
 	log.Printf("sentinela-agent %s enviando para %s a cada %ds", agent.Version, cfg.URL, cfg.Interval)
 
-	client := &http.Client{Timeout: 25 * time.Second}
+	client := &http.Client{Timeout: 25 * time.Second, CheckRedirect: checkRedirect}
 	for {
 		rep := col.Collect()
 		body, _ := json.Marshal(rep)

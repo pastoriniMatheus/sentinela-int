@@ -37,10 +37,23 @@ docker compose logs sentinela | grep "código de configuração"
 ```
 
 Abra `https://SEU_DOMINIO`, informe o código que apareceu no log e crie a senha.
-Depois ative a verificação em duas etapas em **Configurações**.
+Depois ative a verificação em duas etapas em **Configurações**: sem ela não dá para cadastrar
+o primeiro servidor.
 
-Guarde uma cópia da `SENTINELA_MASTER_KEY` fora do servidor. Sem ela, as senhas e
-chaves salvas não podem mais ser abertas.
+**Política do 2FA:** ele é exigido só para **cadastrar** um servidor. Dá para desligá-lo depois
+(o painel pede a senha): os servidores já cadastrados continuam funcionando e editáveis, mas
+novos cadastros ficam bloqueados até ligá-lo de novo.
+
+A `SENTINELA_MASTER_KEY` é **obrigatória**: 32 bytes em base64 (`openssl rand -base64 32`).
+Sem ela o painel não sobe, e ele não cria mais uma chave sozinho na pasta de dados (chave e
+credenciais cifradas iriam juntas num backup). Guarde uma cópia fora do servidor. Sem ela, as
+senhas e chaves salvas não podem mais ser abertas.
+
+**Instalação antiga com `master.key`:** se a variável não está definida e o arquivo
+`/data/master.key` já existe, o painel continua usando o arquivo e avisa no log. Para migrar,
+copie o conteúdo do arquivo (já está em base64) para `SENTINELA_MASTER_KEY` no `.env`, suba o
+painel, confira que as credenciais abrem e só então apague o arquivo. Não gere uma chave nova:
+ela não abre o que já está salvo.
 
 ### Instalação com Docker Swarm e Traefik
 
@@ -109,7 +122,8 @@ Para abrir o backup num servidor novo, o `.env` precisa ter a **mesma** `SENTINE
 
 ## Uso
 
-**Novo servidor** — informe IP, porta, usuário e senha ou chave privada. Ao salvar, o painel:
+**Novo servidor** (exige o 2FA ligado) — informe IP, porta, usuário e senha ou chave privada.
+Ao salvar, o painel:
 
 1. conecta e autentica (se falhar, nada é salvo e o motivo aparece na tela);
 2. fixa a identidade (host key) do servidor; se ela mudar depois, a conexão é recusada;
@@ -164,6 +178,13 @@ firewall, fail2ban, Docker, último login SSH, último acesso pelo painel e as c
   3. login só por chave, para o root ou para todos (e reativar o login por senha);
   4. trocar a porta do SSH;
   5. SSH só para o painel e IPs escolhidos (e reabrir para todos). Só com ufw.
+
+**Chave geral do painel.** A chave "do próprio painel" (opção do cadastro) é a mesma em todos
+os servidores. O passo 1 **não** a remove, a menos que você marque "Também revogar a chave geral
+do painel neste servidor". Se outro cadastro da mesma conta entra com ela, o painel avisa e pede
+confirmação. Depois de remover do `~/.ssh/authorized_keys`, o painel confere os arquivos do
+`AuthorizedKeysFile` (via `sshd -T`) e tenta entrar com ela: só diz "revogada" se tudo confirmar;
+senão informa "ainda autorizada" ou "não confirmada". Ele não edita outros arquivos.
 
 As ações dos passos 3 a 5 pedem a senha do painel e só aparecem depois da chave do passo 1
 e de um teste de conexão aprovado.
@@ -249,6 +270,11 @@ feitas pelo painel e atualizações de segurança iniciadas pelo painel.
 Conexões pela internet só entram no relatório quando o outro lado é um servidor cadastrado
 (o painel envia a lista de IPs ao agente); visitantes dos seus sites nunca aparecem.
 
+**HTTPS obrigatório**: o agente só envia para `https://` (o token iria em texto puro), com
+exceção de `localhost`/loopback em desenvolvimento. Com `SENTINELA_PUBLIC_URL` em `http://`, o
+painel se recusa a instalar ou reinstalar o agente e diz o motivo. Antes de atualizar agentes
+antigos que enviam por `http://`, ponha o painel em HTTPS e reinstale cada um.
+
 **Instalar, reinstalar e remover**: o agente é instalado pelo cadastro (opção marcada) ou
 depois, em **Detalhes → Conexão e credenciais → Agente → Instalar agente / Reinstalar**;
 reinstalar também atualiza para a versão do painel. Ao **excluir o servidor**, deixe marcado
@@ -282,6 +308,9 @@ Os pesos estão em `internal/server/score.go`.
 - Cada agente tem um token próprio; o painel guarda só o hash.
 - O terminal só executa comandos fixos (shell, htop, docker logs/stats); o nome do
   container é validado. O WebSocket só aceita a mesma origem.
+- O shell e o terminal dentro de container ou pod pedem a senha do painel (vale por 5 minutos).
+  htop, docker stats e logs abrem sem ela, mas só para ver: o painel descarta o teclado, menos
+  setas, PgUp/PgDn, Home/End, `q` e Ctrl+C. Logs podem conter segredos das aplicações.
 - Dados dos agentes entram na tela sempre como texto, nunca como HTML.
 - Exibir ou copiar uma credencial pede a senha do painel (a confirmação vale por 5 minutos) e fica no histórico.
 
@@ -326,6 +355,11 @@ make run           # compila painel e agentes e sobe em http://localhost:8080
 go test ./...      # testes (rodam sem servidor real: os scripts são testados com saídas gravadas)
 go vet ./...
 ```
+
+No `make run` a chave mestra é resolvida assim: a `SENTINELA_MASTER_KEY` do ambiente; senão o
+`master.key` que já esteja na pasta de dados; senão uma chave de desenvolvimento gerada uma vez
+em `.dev-master.key` (fora do git). Se apagar esse arquivo, os dados locais deixam de abrir.
+Fora do `make run`, defina a variável.
 
 O `Dockerfile` faz o mesmo em duas etapas e também confere os hashes dos arquivos do CDN.
 

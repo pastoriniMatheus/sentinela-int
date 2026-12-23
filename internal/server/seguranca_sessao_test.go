@@ -233,13 +233,18 @@ type wsTeste struct {
 
 func abrirTerminal(t *testing.T, srvURL, sid string) *wsTeste {
 	t.Helper()
+	return abrirTerminalModo(t, srvURL, sid, "shell")
+}
+
+func abrirTerminalModo(t *testing.T, srvURL, sid, modo string) *wsTeste {
+	t.Helper()
 	host := strings.TrimPrefix(srvURL, "http://")
 	conn, err := net.Dial("tcp", host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	conn.Write([]byte("GET /ws/terminal?server=srv1&mode=shell HTTP/1.1\r\nHost: " + host +
+	conn.Write([]byte("GET /ws/terminal?server=srv1&mode=" + modo + " HTTP/1.1\r\nHost: " + host +
 		"\r\nOrigin: http://" + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\nCookie: sentinela_sid=" + sid + "\r\n\r\n"))
 	br := bufio.NewReader(conn)
@@ -306,6 +311,7 @@ func TestSegurancaTerminalFechaSemSessao(t *testing.T) {
 
 	// logout seguido de nova tecla: o comando não chega ao servidor
 	sid := a.sess.create()
+	a.sess.elevate(sid)
 	ws := abrirTerminal(t, srv.URL, sid)
 	ws.send(`{"t":"i","d":"antes\n"}`)
 	if !ws.readUntil("EXEC:antes", 5*time.Second) {
@@ -324,6 +330,7 @@ func TestSegurancaTerminalFechaSemSessao(t *testing.T) {
 
 	// sessão expira com o terminal parado: a conferência periódica fecha a conexão
 	sid2 := a.sess.create()
+	a.sess.elevate(sid2)
 	ws2 := abrirTerminal(t, srv.URL, sid2)
 	ws2.send(`{"t":"i","d":"ok2\n"}`)
 	if !ws2.readUntil("EXEC:ok2", 5*time.Second) {
